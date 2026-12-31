@@ -1,0 +1,41 @@
+name: Build APK
+on:
+  push:
+    paths: ['*.zip']
+  workflow_dispatch:
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unzip newest project
+        run: |
+          zip=$(ls -t ./*.zip | sort -V | tail -1)
+          unzip -q "$zip" -d work
+          f=$(find work \( -name app.json -o -name 'app.config.*' -o -name 'settings.gradle*' \) -not -path '*/node_modules/*' | awk '{print gsub("/","/"), $0}' | sort -n | head -1 | cut -d' ' -f2-)
+          echo "DIR=$(dirname "$f")" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 21 }
+      - name: Build
+        env: { CI: '1' }
+        run: |
+          cd "$DIR"
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          if [ -f package.json ]; then
+            npm install -g pnpm@9.12.0
+            pnpm install --frozen-lockfile || pnpm install --no-frozen-lockfile
+            pnpm exec expo install --fix || true
+            if [ -f scripts/make-android-html.mjs ]; then node scripts/make-android-html.mjs; fi
+            pnpm exec expo prebuild --platform android --no-install
+            cd android
+          fi
+          if [ -f gradlew ]; then G="bash gradlew"; else
+            curl -sLo /tmp/g.zip https://services.gradle.org/distributions/gradle-8.9-bin.zip
+            unzip -q /tmp/g.zip -d /tmp; G=/tmp/gradle-8.9/bin/gradle; fi
+          $G assembleRelease -PreactNativeArchitectures=arm64-v8a -Dorg.gradle.jvmargs=-Xmx4096m --console=plain
+          cp "$(find . -name '*.apk' -path '*outputs/apk/release*' | head -1)" "$GITHUB_WORKSPACE/app.apk"
+      - uses: actions/upload-artifact@v4
+        with: { name: APK, path: app.apk }
